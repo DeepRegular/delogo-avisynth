@@ -27,8 +27,10 @@
 
 #include <windows.h>
 #include <math.h>
+#include <vector>
 #include "avisynth.h"
 #include "../logo.h"
+#include "kernel.h"
 
 enum {
 	LOGO_FADE_MAX = 256,	/// フェード時の不透明度最大値
@@ -42,10 +44,12 @@ enum {
 /// for EraseLOGO
 struct Erase {
 	static const char *Name(void){ return "EraseLOGO"; }
+	enum { ERASE = 1 };
 };
 /// for AddLOGO
 struct Add {
 	static const char *Name(void){ return "AddLOGO"; }
+	enum { ERASE = 0 };
 };
 
 //@}
@@ -78,6 +82,17 @@ protected:
 	aptr<typename COLOR::LOGO_PIXEL> logodata;
 	int start, fadein, fadeout, end;
 
+	/// Range of the samples in a row that are not fully transparent
+	struct Span { int first, last; };
+	/// One plane of logodata
+	struct Plane {
+		const LogoSample *data;
+		int pitch;
+		std::vector<Span> rows;
+	};
+	Plane planes[COLOR::NUM_PLANES];
+	bool use_avx2;
+
 public:
 	deLOGO(const PClip &clip,const char *logofile,const char *logoname,
 				int pos_x,int pos_y,int depth,int y,int u,int v,
@@ -104,6 +119,7 @@ public:
 
 			// COLOR::Convertはロゴデータをnew[]して返す
 			logodata = COLOR::Convert(srcdata.get(),lgh);
+			PreparePlanes(env);
 		}
 		catch(const char *err){
 			env->ThrowError("%s: %s",TYPE::Name(),err);
@@ -113,7 +129,37 @@ public:
 
 	PVideoFrame __stdcall GetFrame(int n,IScriptEnvironment *env);
 
+	/// GetFrame() only reads the members, so all threads can share one instance.
+	int __stdcall SetCacheHints(int cachehints,int frame_range)
+	{
+		return cachehints==CACHE_GET_MTMODE ? MT_NICE_FILTER : 0;
+	}
+
 protected:
+	/// Find the visible part of each row, and whether the AVX2 code can be used
+	void PreparePlanes(IScriptEnvironment *env)
+	{
+		use_avx2 = (env->GetCPUFlags() & CPUF_AVX2)!=0;
+		const LogoSample *p = reinterpret_cast<const LogoSample *>(logodata.get());
+		for(int i=0;i<COLOR::NUM_PLANES;++i){
+			const int w = COLOR::ToSamples(i,lgh.w);
+			const int h = COLOR::ToLines(i,lgh.h);
+			planes[i].data = p;
+			planes[i].pitch = w;
+			planes[i].rows.resize(h);
+			for(int y=0;y<h;++y,p+=w){
+				Span s = {w,0};
+				for(int x=0;x<w;++x){
+					if(p[x].dp==0) continue;
+					if(s.last==0) s.first = x & ~3;	// YUY2 needs a multiple of 4
+					s.last = x+1;
+					if(!FitsAVX2(TYPE::ERASE!=0,p[x])) use_avx2 = false;
+				}
+				planes[i].rows[y] = s;
+			}
+		}
+	}
+
 	/// ロゴデータファイル読み込み
 	::LOGO_PIXEL *ReadLogoData(const char *logofile,const char *logoname)
 	{
@@ -423,13 +469,54 @@ protected:
 	}
 
 	int Abs(int x){ return abs(x); }
-	int Clamp(int n, int l, int h){	return min(max(n,l),h); }
-
-	int YtoAUY(int y){ return ((y*1197)>>6) - 299; }
-	int CtoAUC(int c){ return (c*4681 - 128*4681 +164)>>8; }
-	int AUYtoY(int y){ return Clamp((y*219 + 383 + (16<<12))>>12,0,255);}
-	int AUCtoC(int c){ return Clamp((c*7 + 2048*7 + 66 + (16<<7))>>7,0,255); }
 };
+
+/*---------------------------------------------------------------------------*/
+template <class TYPE,class COLOR>
+PVideoFrame __stdcall deLOGO<TYPE,COLOR>::GetFrame(int n,IScriptEnvironment *env)
+{
+	PVideoFrame frame(child->GetFrame(n,env));
+
+	int fade = CalcFade(n);
+	if(fade==0) return frame;
+
+	// x, y, w, h of the logo and w, h of the frame are all even where COLOR
+	// subsamples the chroma
+	const int left   = max(int(lgh.x),0);
+	const int top    = max(int(lgh.y),0);
+	const int right  = min(lgh.x+lgh.w, COLOR::Width(frame));
+	const int bottom = min(lgh.y+lgh.h, frame->GetHeight());
+	if(left>=right || top>=bottom) return frame;	// off screen
+
+	env->MakeWritable(&frame);
+
+	const bool avx2 = use_avx2 && fade>0 && fade<=LOGO_FADE_MAX;
+	const LogoRowFunc row = TYPE::ERASE ? (avx2 ? EraseRow_AVX2 : EraseRow_C)
+										: (avx2 ? AddRow_AVX2 : AddRow_C);
+
+	for(int i=0;i<COLOR::NUM_PLANES;++i){
+		const Plane &plane = planes[i];
+		const int id = COLOR::PlaneId(i);
+		const int pitch = frame->GetPitch(id);
+		// position of the logo in the frame; may be negative
+		const int x0 = COLOR::ToSamples(i,lgh.x);
+		const int y0 = COLOR::ToLines(i,lgh.y);
+		const int x1 = COLOR::ToSamples(i,left) - x0;
+		const int x2 = COLOR::ToSamples(i,right) - x0;
+		const int y1 = COLOR::ToLines(i,top) - y0;
+		const int y2 = COLOR::ToLines(i,bottom) - y0;
+
+		BYTE *dst = frame->GetWritePtr(id) + (y0+y1)*pitch;
+		for(int y=y1;y<y2;++y,dst+=pitch){
+			const int first = max(plane.rows[y].first,x1);
+			const int last  = min(plane.rows[y].last,x2);
+			if(first<last){
+				row(dst+x0+first, plane.data+y*plane.pitch+first, last-first, fade, COLOR::Kind(i));
+			}
+		}
+	}
+	return frame;
+}
 
 
 #endif

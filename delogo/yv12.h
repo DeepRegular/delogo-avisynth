@@ -38,6 +38,14 @@ struct YV12 {
 		short dp,c;
 	} LOGO_PIXEL;
 
+	/// Layout, for deLOGO::GetFrame
+	enum { NUM_PLANES = 3 };
+	static int PlaneId(int i){ return i==0 ? PLANAR_Y : i==1 ? PLANAR_U : PLANAR_V; }
+	static SampleKind Kind(int i){ return i==0 ? SAMPLE_Y : SAMPLE_C; }
+	static int ToSamples(int i,int x){ return i==0 ? x : x/2; }
+	static int ToLines(int i,int y){ return i==0 ? y : y/2; }
+	static int Width(const PVideoFrame &frame){ return frame->GetRowSize(); }
+
 	static LOGO_PIXEL *Convert(::LOGO_PIXEL *src,::LOGO_HEADER &lgh)
 	{
 		bool oddx = lgh.x %2;
@@ -59,7 +67,7 @@ struct YV12 {
 			lgh.h += 1;
 		}
 
-		LOGO_PIXEL *p = new LOGO_PIXEL[lgh.w * lgh.h * 3 / 2];
+		LOGO_PIXEL *p = new LOGO_PIXEL[lgh.w * lgh.h * 3 / 2]();
 		if(p==NULL){
 			throw "Failed in memory allocation. - ÉÅÉÇÉäämï€Ç…é∏îsÇµÇ‹ÇµÇΩ";
 		}
@@ -115,8 +123,8 @@ protected:
 	}
 };
 
-typedef class YV12<true> YV12i;
-typedef class YV12<false> YV12p;
+typedef struct YV12<true> YV12i;
+typedef struct YV12<false> YV12p;
 
 /*---------------------------------------------------------------------------*/
 namespace YV12_internal {
@@ -140,21 +148,25 @@ namespace YV12_internal {
 };
 
 /*===========================================================================*/
+template <>
 inline void YV12p::ConvertU(LOGO_PIXEL *dst,::LOGO_PIXEL *src,const ::LOGO_HEADER &lgh,bool oddx,bool oddy,bool oddw,bool oddh)
 {
 	using namespace YV12_internal;
 	ConvertUVp<ChromaU>::Convert(dst,src,lgh,oddx,oddy,oddw,oddh);
 }
+template <>
 inline void YV12p::ConvertV(LOGO_PIXEL *dst,::LOGO_PIXEL *src,const ::LOGO_HEADER &lgh,bool oddx,bool oddy,bool oddw,bool oddh)
 {
 	using namespace YV12_internal;
 	ConvertUVp<ChromaV>::Convert(dst,src,lgh,oddx,oddy,oddw,oddh);
 }
+template <>
 inline void YV12i::ConvertU(LOGO_PIXEL *dst,::LOGO_PIXEL *src,const ::LOGO_HEADER &lgh,bool oddx,bool oddy,bool oddw,bool oddh)
 {
 	using namespace YV12_internal;
 	ConvertUVi<ChromaU>::Convert(dst,src,lgh,oddx,oddy,oddw,oddh);
 }
+template <>
 inline void YV12i::ConvertV(LOGO_PIXEL *dst,::LOGO_PIXEL *src,const ::LOGO_HEADER &lgh,bool oddx,bool oddy,bool oddw,bool oddh)
 {
 	using namespace YV12_internal;
@@ -242,8 +254,9 @@ inline void YV12_internal::ConvertUVi<Chroma>::Convert(YV12i::LOGO_PIXEL *dst,::
 	const int srcw = lgh.w - (oddx?1:0) - (oddw?1:0);
 	const int srcw_r = (srcw - (oddx?1:0) - (oddw?1:0))/2 + (oddw?1:0);
 
-	const int top = (lgh.y + (oddy?1:0)) % 4;
-	const int btm = (lgh.y + lgh.h - (oddh?1:0)) % 4;
+	// & 3, not % 4: lgh.y can be negative
+	const int top = (lgh.y + (oddy?1:0)) & 3;
+	const int btm = (lgh.y + lgh.h - (oddh?1:0)) & 3;
 	const int srch_r = (lgh.h - (top?4-top:0) - btm) / 4;
 
 
@@ -391,382 +404,5 @@ inline void YV12_internal::ConvertUVi<Chroma>::Convert(YV12i::LOGO_PIXEL *dst,::
 		}
 	}
 }
-
-
-/*****************************************************************************/
-/* GetFrame */
-template <>
-PVideoFrame __stdcall deLOGO<Erase,YV12p>::GetFrame(int n,IScriptEnvironment *env)
-{
-	PVideoFrame frame(child->GetFrame(n,env));
-	int fade = CalcFade(n);
-	if(fade==0) return frame;
-
-	env->MakeWritable(&frame);
-
-	// ÉçÉSÇÃxywh, frameÇÃwhÇÕëSïîãÙêî
-	int logo_w = min(lgh.w, frame->GetRowSize()-lgh.x);
-	int logo_h = min(lgh.h, frame->GetHeight()-lgh.y);
-	int dst_x = lgh.x;
-	int dst_y = lgh.y;
-	int logo_x = 0;
-	int logo_y = 0;
-	if(dst_x<0){
-		logo_x = -dst_x;
-		logo_w -= logo_x;
-		dst_x = 0;
-	}
-	if(dst_y<0){
-		logo_y = -dst_y;
-		logo_h -= logo_y;
-		dst_y = 0;
-	}
-	if(logo_w<=0 || logo_h<=0) return frame;	// âÊñ äO
-
-	//Y
-	int dst_pitch = frame->GetPitch(PLANAR_Y);
-	int dst_pitch_r = dst_pitch - logo_w;
-	BYTE *__restrict dst = frame->GetWritePtr(PLANAR_Y) + dst_x + dst_y * dst_pitch;
-	int logo_pitch = lgh.w;
-	int logo_pitch_r = logo_pitch - logo_w;
-	YV12p::LOGO_PIXEL *__restrict lgp = logodata.get() + logo_x + logo_y * lgh.w;
-	int i,j;
-	for(i=logo_h;i;--i){
-		for(j=logo_w;j;--j){
-			int dp = (lgp->dp * fade + LOGO_FADE_MAX/2)/LOGO_FADE_MAX;
-			if(dp){
-				if(dp==LOGO_MAX_DP) --dp;
-				*dst = AUYtoY((YtoAUY(*dst)*LOGO_MAX_DP - lgp->c*dp
-							   +(LOGO_MAX_DP-dp)/2) / (LOGO_MAX_DP-dp));
-			}
-			++dst;
-			++lgp;
-		}
-		dst += dst_pitch_r;
-		lgp += logo_pitch_r;
-	}
-	//U
-	dst_pitch = frame->GetPitch(PLANAR_U);
-	dst_pitch_r = dst_pitch - logo_w/2;
-	dst = frame->GetWritePtr(PLANAR_U) + (dst_x + dst_y * dst_pitch)/2;
-	logo_pitch = lgh.w /2;
-	logo_pitch_r = logo_pitch - logo_w/2;
-	lgp = logodata.get() + (lgh.w*lgh.h) + (logo_x + logo_y * lgh.w)/2;
-	for(i=logo_h/2;i;--i){
-		for(j=logo_w/2;j;--j){
-			int dp = (lgp->dp * fade + LOGO_FADE_MAX/2)/LOGO_FADE_MAX;
-			if(dp){
-				if(dp==LOGO_MAX_DP) --dp;
-				*dst = AUCtoC((CtoAUC(*dst)*LOGO_MAX_DP - lgp->c*dp
-							   +(LOGO_MAX_DP-dp)/2) / (LOGO_MAX_DP-dp));
-			}
-			++dst;
-			++lgp;
-		}
-		dst += dst_pitch_r;
-		lgp += logo_pitch_r;
-	}
-	//V
-	dst_pitch = frame->GetPitch(PLANAR_V);
-	dst_pitch_r = dst_pitch - logo_w/2;
-	dst = frame->GetWritePtr(PLANAR_V) + (dst_x + dst_y * dst_pitch)/2;
-	lgp = logodata.get() + (lgh.w*lgh.h)/4*5 + (logo_x + logo_y * lgh.w)/2;
-	for(i=logo_h/2;i;--i){
-		for(j=logo_w/2;j;--j){
-			int dp = (lgp->dp * fade + LOGO_FADE_MAX/2)/LOGO_FADE_MAX;
-			if(dp){
-				if(dp==LOGO_MAX_DP) --dp;
-				*dst = AUCtoC((CtoAUC(*dst)*LOGO_MAX_DP - lgp->c*dp
-							   +(LOGO_MAX_DP-dp)/2) / (LOGO_MAX_DP-dp));
-			}
-			++dst;
-			++lgp;
-		}
-		dst += dst_pitch_r;
-		lgp += logo_pitch_r;
-	}
-
-	return frame;
-}
-
-/*---------------------------------------------------------------------------*/
-template<>
-PVideoFrame __stdcall deLOGO<Add,YV12p>::GetFrame(int n,IScriptEnvironment *env)
-{
-	PVideoFrame frame(child->GetFrame(n,env));
-	int fade = CalcFade(n);
-	if(fade==0) return frame;
-
-	env->MakeWritable(&frame);
-
-	// ÉçÉSÇÃxywh, frameÇÃwhÇÕëSïîãÙêî
-	int logo_w = min(lgh.w, frame->GetRowSize()-lgh.x);
-	int logo_h = min(lgh.h, frame->GetHeight()-lgh.y);
-	int dst_x = lgh.x;
-	int dst_y = lgh.y;
-	int logo_x = 0;
-	int logo_y = 0;
-	if(dst_x<0){
-		logo_x = -dst_x;
-		logo_w -= logo_x;
-		dst_x = 0;
-	}
-	if(dst_y<0){
-		logo_y = -dst_y;
-		logo_h -= logo_y;
-		dst_y = 0;
-	}
-	if(logo_w<=0 || logo_h<=0) return frame;	// âÊñ äO
-
-	//Y
-	int dst_pitch = frame->GetPitch(PLANAR_Y);
-	int dst_pitch_r = dst_pitch - logo_w;
-	BYTE *dst = frame->GetWritePtr(PLANAR_Y) + dst_x + dst_y * dst_pitch;
-	int logo_pitch = lgh.w;
-	int logo_pitch_r = logo_pitch - logo_w;
-	YV12p::LOGO_PIXEL *lgp = logodata.get() + logo_x + logo_y * lgh.w;
-	int i,j;
-	for(i=logo_h;i;--i){
-		for(j=logo_w;j;--j){
-			int dp = (lgp->dp * fade + LOGO_FADE_MAX/2)/LOGO_FADE_MAX;
-			if(dp){
-				*dst = AUYtoY((YtoAUY(*dst)*(LOGO_MAX_DP-dp) + lgp->c*dp
-							   + LOGO_MAX_DP/2) / LOGO_MAX_DP);
-			}
-			++dst;
-			++lgp;
-		}
-		dst += dst_pitch_r;
-		lgp += logo_pitch_r;
-	}
-	//U
-	dst_pitch = frame->GetPitch(PLANAR_U);
-	dst_pitch_r = dst_pitch - logo_w/2;
-	dst = frame->GetWritePtr(PLANAR_U) + (dst_x + dst_y * dst_pitch)/2;
-	logo_pitch = lgh.w /2;
-	logo_pitch_r = logo_pitch - logo_w/2;
-	lgp = logodata.get() + (lgh.w * lgh.h) + (logo_x + logo_y * lgh.w)/2;
-	for(i=logo_h/2;i;--i){
-		for(j=logo_w/2;j;--j){
-			int dp = (lgp->dp * fade + LOGO_FADE_MAX/2)/LOGO_FADE_MAX;
-			if(dp){
-				*dst = AUCtoC((CtoAUC(*dst)*(LOGO_MAX_DP-dp) + lgp->c*dp
-							   + LOGO_MAX_DP/2) / LOGO_MAX_DP);
-			}
-			++dst;
-			++lgp;
-		}
-		dst += dst_pitch_r;
-		lgp += logo_pitch_r;
-	}
-	//V
-	dst_pitch = frame->GetPitch(PLANAR_V);
-	dst_pitch_r = dst_pitch - logo_w/2;
-	dst = frame->GetWritePtr(PLANAR_V) + (dst_x + dst_y * dst_pitch)/2;
-	lgp = logodata.get() + (lgh.w*lgh.h)*5/4 + (logo_x + logo_y * lgh.w)/2;
-	for(i=logo_h/2;i;--i){
-		for(j=logo_w/2;j;--j){
-			int dp = (lgp->dp * fade + LOGO_FADE_MAX/2)/LOGO_FADE_MAX;
-			if(dp){
-				*dst = AUCtoC((CtoAUC(*dst)*(LOGO_MAX_DP-dp) + lgp->c*dp
-							   + LOGO_MAX_DP/2) / LOGO_MAX_DP);
-			}
-			++dst;
-			++lgp;
-		}
-		dst += dst_pitch_r;
-		lgp += logo_pitch_r;
-	}
-
-	return frame;
-}
-
-/*---------------------------------------------------------------------------*/
-template <>
-PVideoFrame __stdcall deLOGO<Erase,YV12i>::GetFrame(int n,IScriptEnvironment *env)
-{
-	PVideoFrame frame(child->GetFrame(n,env));
-	int fade = CalcFade(n);
-	if(fade==0) return frame;
-
-	env->MakeWritable(&frame);
-
-	// ÉçÉSÇÃxywh, frameÇÃwhÇÕëSïîãÙêî
-	int logo_w = min(lgh.w, frame->GetRowSize()-lgh.x);
-	int logo_h = min(lgh.h, frame->GetHeight()-lgh.y);
-	int dst_x = lgh.x;
-	int dst_y = lgh.y;
-	int logo_x = 0;
-	int logo_y = 0;
-	if(dst_x<0){
-		logo_x = -dst_x;
-		logo_w -= logo_x;
-		dst_x = 0;
-	}
-	if(dst_y<0){
-		logo_y = -dst_y;
-		logo_h -= logo_y;
-		dst_y = 0;
-	}
-	if(logo_w<=0 || logo_h<=0) return frame;	// âÊñ äO
-
-	//Y
-	int dst_pitch = frame->GetPitch(PLANAR_Y);
-	int dst_pitch_r = dst_pitch - logo_w;
-	BYTE *dst = frame->GetWritePtr(PLANAR_Y) + dst_x + dst_y * dst_pitch;
-	int logo_pitch = lgh.w;
-	int logo_pitch_r = logo_pitch - logo_w;
-	YV12i::LOGO_PIXEL *lgp = logodata.get() + logo_x + logo_y * lgh.w;
-	int i,j;
-	for(i=logo_h;i;--i){
-		for(j=logo_w;j;--j){
-			int dp = (lgp->dp * fade + LOGO_FADE_MAX/2)/LOGO_FADE_MAX;
-			if(dp){
-				if(dp==LOGO_MAX_DP) --dp;
-				*dst = AUYtoY((YtoAUY(*dst)*LOGO_MAX_DP - lgp->c*dp
-							   +(LOGO_MAX_DP-dp)/2) / (LOGO_MAX_DP-dp));
-			}
-			++dst;
-			++lgp;
-		}
-		dst += dst_pitch_r;
-		lgp += logo_pitch_r;
-	}
-	//U
-	dst_pitch = frame->GetPitch(PLANAR_U);
-	dst_pitch_r = dst_pitch - logo_w/2;
-	dst = frame->GetWritePtr(PLANAR_U) + (dst_x + dst_y * dst_pitch)/2;
-	logo_pitch = lgh.w /2;
-	logo_pitch_r = logo_pitch - logo_w/2;
-	lgp = logodata.get() + (lgh.w*lgh.h) + (logo_x + logo_y * lgh.w)/2;
-	for(i=logo_h/2;i;--i){
-		for(j=logo_w/2;j;--j){
-			int dp = (lgp->dp * fade + LOGO_FADE_MAX/2)/LOGO_FADE_MAX;
-			if(dp){
-				if(dp==LOGO_MAX_DP) --dp;
-				*dst = AUCtoC((CtoAUC(*dst)*LOGO_MAX_DP - lgp->c*dp
-							   +(LOGO_MAX_DP-dp)/2) / (LOGO_MAX_DP-dp));
-			}
-			++dst;
-			++lgp;
-		}
-		dst += dst_pitch_r;
-		lgp += logo_pitch_r;
-	}
-	//V
-	dst_pitch = frame->GetPitch(PLANAR_V);
-	dst_pitch_r = dst_pitch - logo_w/2;
-	dst = frame->GetWritePtr(PLANAR_V) + (dst_x + dst_y * dst_pitch)/2;
-	lgp = logodata.get() + (lgh.w*lgh.h)/4*5 + (logo_x + logo_y * lgh.w)/2;
-	for(i=logo_h/2;i;--i){
-		for(j=logo_w/2;j;--j){
-			int dp = (lgp->dp * fade + LOGO_FADE_MAX/2)/LOGO_FADE_MAX;
-			if(dp){
-				if(dp==LOGO_MAX_DP) --dp;
-				*dst = AUCtoC((CtoAUC(*dst)*LOGO_MAX_DP - lgp->c*dp
-							   +(LOGO_MAX_DP-dp)/2) / (LOGO_MAX_DP-dp));
-			}
-			++dst;
-			++lgp;
-		}
-		dst += dst_pitch_r;
-		lgp += logo_pitch_r;
-	}
-
-	return frame;
-}
-
-/*---------------------------------------------------------------------------*/
-template<>
-PVideoFrame __stdcall deLOGO<Add,YV12i>::GetFrame(int n,IScriptEnvironment *env)
-{
-	PVideoFrame frame(child->GetFrame(n,env));
-	int fade = CalcFade(n);
-	if(fade==0) return frame;
-
-	env->MakeWritable(&frame);
-
-	// ÉçÉSÇÃxywh, frameÇÃwhÇÕëSïîãÙêî
-	int logo_w = min(lgh.w, frame->GetRowSize()-lgh.x);
-	int logo_h = min(lgh.h, frame->GetHeight()-lgh.y);
-	int dst_x = lgh.x;
-	int dst_y = lgh.y;
-	int logo_x = 0;
-	int logo_y = 0;
-	if(dst_x<0){
-		logo_x = -dst_x;
-		logo_w -= logo_x;
-		dst_x = 0;
-	}
-	if(dst_y<0){
-		logo_y = -dst_y;
-		logo_h -= logo_y;
-		dst_y = 0;
-	}
-	if(logo_w<=0 || logo_h<=0) return frame;	// âÊñ äO
-
-	//Y
-	int dst_pitch = frame->GetPitch(PLANAR_Y);
-	int dst_pitch_r = dst_pitch - logo_w;
-	BYTE *dst = frame->GetWritePtr(PLANAR_Y) + dst_x + dst_y * dst_pitch;
-	int logo_pitch = lgh.w;
-	int logo_pitch_r = logo_pitch - logo_w;
-	YV12i::LOGO_PIXEL *lgp = logodata.get() + logo_x + logo_y * lgh.w;
-	int i,j;
-	for(i=logo_h;i;--i){
-		for(j=logo_w;j;--j){
-			int dp = (lgp->dp * fade + LOGO_FADE_MAX/2)/LOGO_FADE_MAX;
-			if(dp){
-				*dst = AUYtoY((YtoAUY(*dst)*(LOGO_MAX_DP-dp) + lgp->c*dp
-							   + LOGO_MAX_DP/2) / LOGO_MAX_DP);
-			}
-			++dst;
-			++lgp;
-		}
-		dst += dst_pitch_r;
-		lgp += logo_pitch_r;
-	}
-	//U
-	dst_pitch = frame->GetPitch(PLANAR_U);
-	dst_pitch_r = dst_pitch - logo_w/2;
-	dst = frame->GetWritePtr(PLANAR_U) + (dst_x + dst_y * dst_pitch)/2;
-	logo_pitch = lgh.w /2;
-	logo_pitch_r = logo_pitch - logo_w/2;
-	lgp = logodata.get() + (lgh.w * lgh.h) + (logo_x + logo_y * lgh.w)/2;
-	for(i=logo_h/2;i;--i){
-		for(j=logo_w/2;j;--j){
-			int dp = (lgp->dp * fade + LOGO_FADE_MAX/2)/LOGO_FADE_MAX;
-			if(dp){
-				*dst = AUCtoC((CtoAUC(*dst)*(LOGO_MAX_DP-dp) + lgp->c*dp
-							   + LOGO_MAX_DP/2) / LOGO_MAX_DP);
-			}
-			++dst;
-			++lgp;
-		}
-		dst += dst_pitch_r;
-		lgp += logo_pitch_r;
-	}
-	//V
-	dst_pitch = frame->GetPitch(PLANAR_V);
-	dst_pitch_r = dst_pitch - logo_w/2;
-	dst = frame->GetWritePtr(PLANAR_V) + (dst_x + dst_y * dst_pitch)/2;
-	lgp = logodata.get() + (lgh.w*lgh.h)*5/4 + (logo_x + logo_y * lgh.w)/2;
-	for(i=logo_h/2;i;--i){
-		for(j=logo_w/2;j;--j){
-			int dp = (lgp->dp * fade + LOGO_FADE_MAX/2)/LOGO_FADE_MAX;
-			if(dp){
-				*dst = AUCtoC((CtoAUC(*dst)*(LOGO_MAX_DP-dp) + lgp->c*dp
-							   + LOGO_MAX_DP/2) / LOGO_MAX_DP);
-			}
-			++dst;
-			++lgp;
-		}
-		dst += dst_pitch_r;
-		lgp += logo_pitch_r;
-	}
-
-	return frame;
-}
-
 
 #endif
