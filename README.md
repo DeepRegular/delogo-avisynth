@@ -1,4 +1,4 @@
-# DeLOGO for AviSynth+（AVX2 / マルチスレッド対応版）
+# DeLOGO for AviSynth+（SIMD / マルチスレッド対応版）
 
 [English](#english)
 
@@ -20,14 +20,14 @@ AddLOGO(（引数は EraseLOGO と同じ）)
 
 ## 0.05a からの変更点
 
-- ロゴの計算を AVX2 にしました。
+- ロゴの計算を SSE4.1・AVX・AVX2 にしました。使う命令は CPU に合わせて自動で選びます。
 - AviSynth+ のマルチスレッド（MT_NICE_FILTER）に対応しました。
 - YUY2 で、画面の右端をはみ出すロゴを使うとクラッシュすることがある不具合を直しました。
 - YV12 で、画面の上端をはみ出すロゴの色差がずれる不具合を直しました。
 
 ロゴが画面内に収まっていれば、出力は 0.05a の DLL と 1 バイトも変わりません。
 
-AVX2 のない CPU では、従来と同じ計算に切り替わります。結果は同じです。
+SSE4.1 もない CPU では、従来と同じ計算に切り替わります。どの処理でも結果は同じです。
 
 ## 速さ
 
@@ -59,7 +59,7 @@ The original is by MakKi ([makiuchi-d/delogo-avisynth](https://github.com/makiuc
 
 Unpack the zip from [Releases](https://github.com/DeepRegular/delogo-avisynth/releases) and put `x64/delogo.dll` in `plugins64+`. The functions and arguments are the same as in 0.05a (see above). YV12 and YUY2 are supported.
 
-- The logo arithmetic uses AVX2. CPUs without it run the original arithmetic, with the same results.
+- The logo arithmetic uses SSE4.1, AVX or AVX2, whichever the CPU has. CPUs with none of them run the original arithmetic. The results are always the same.
 - Multithreading is supported (MT_NICE_FILTER).
 - YUY2: a logo reaching past the right edge of the frame no longer crashes.
 - YV12: a logo reaching past the top edge no longer gets misplaced chroma.

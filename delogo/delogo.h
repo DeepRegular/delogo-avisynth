@@ -32,6 +32,13 @@
 #include "../logo.h"
 #include "kernel.h"
 
+/// The best vector code for this CPU, or NULL
+static inline const LogoKernel *PickKernel(int cpu)
+{
+	return (cpu & CPUF_AVX2) ? &kernel_avx2 : (cpu & CPUF_AVX) ? &kernel_avx
+		: (cpu & CPUF_SSE4_1) ? &kernel_sse41 : NULL;
+}
+
 enum {
 	LOGO_FADE_MAX = 256,	/// フェード時の不透明度最大値
 	LOGO_DEFAULT_DEPTH = 128,	/// 不透明度（深度）初期値
@@ -91,7 +98,7 @@ protected:
 		std::vector<Span> rows;
 	};
 	Plane planes[COLOR::NUM_PLANES];
-	bool use_avx2;
+	const LogoKernel *simd;	///< NULL: portable code
 
 public:
 	deLOGO(const PClip &clip,const char *logofile,const char *logoname,
@@ -136,10 +143,10 @@ public:
 	}
 
 protected:
-	/// Find the visible part of each row, and whether the AVX2 code can be used
+	/// Find the visible part of each row, and whether the vector code can be used
 	void PreparePlanes(IScriptEnvironment *env)
 	{
-		use_avx2 = (env->GetCPUFlags() & CPUF_AVX2)!=0;
+		simd = PickKernel(env->GetCPUFlags());
 		const LogoSample *p = reinterpret_cast<const LogoSample *>(logodata.get());
 		for(int i=0;i<COLOR::NUM_PLANES;++i){
 			const int w = COLOR::ToSamples(i,lgh.w);
@@ -153,7 +160,7 @@ protected:
 					if(p[x].dp==0) continue;
 					if(s.last==0) s.first = x & ~3;	// YUY2 needs a multiple of 4
 					s.last = x+1;
-					if(!FitsAVX2(TYPE::ERASE!=0,p[x])) use_avx2 = false;
+					if(!FitsSimd(TYPE::ERASE!=0,p[x])) simd = NULL;
 				}
 				planes[i].rows[y] = s;
 			}
@@ -490,9 +497,9 @@ PVideoFrame __stdcall deLOGO<TYPE,COLOR>::GetFrame(int n,IScriptEnvironment *env
 
 	env->MakeWritable(&frame);
 
-	const bool avx2 = use_avx2 && fade>0 && fade<=LOGO_FADE_MAX;
-	const LogoRowFunc row = TYPE::ERASE ? (avx2 ? EraseRow_AVX2 : EraseRow_C)
-										: (avx2 ? AddRow_AVX2 : AddRow_C);
+	const bool vector = simd && fade>0 && fade<=LOGO_FADE_MAX;
+	const LogoRowFunc row = TYPE::ERASE ? (vector ? simd->erase : EraseRow_C)
+										: (vector ? simd->add : AddRow_C);
 
 	for(int i=0;i<COLOR::NUM_PLANES;++i){
 		const Plane &plane = planes[i];

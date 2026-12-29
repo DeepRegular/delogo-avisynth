@@ -157,6 +157,9 @@
   <ItemGroup>
     <ClCompile Include="delogo.cpp" />
     <ClCompile Include="kernel.cpp" />
+    <ClCompile Include="kernel_sse41.cpp" />
+    <ClCompile Include="kernel_avx.cpp" />
+    <ClCompile Include="kernel_avx2.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="avisynth.h" />
@@ -169,6 +172,7 @@
     <ClInclude Include="avs\win.h" />
     <ClInclude Include="delogo.h" />
     <ClInclude Include="kernel.h" />
+    <ClInclude Include="simd256.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="yuy2.h" />
     <ClInclude Include="yv12.h" />

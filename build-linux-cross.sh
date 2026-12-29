@@ -18,11 +18,15 @@ OBJ="$(mktemp -d)"
 trap 'rm -rf "$OBJ"' EXIT
 mkdir -p "bin/$ARCH"
 # The error messages are CP932 bytes, which clang passes through unchanged.
-clang --driver-mode=cl --target=$TARGET -fuse-ld=lld \
-  /nologo /std:c++17 /O2 /MT /EHsc /W4 /DNDEBUG "${FLAGS[@]}" \
-  -Wno-invalid-source-encoding -Wno-unknown-pragmas -Wno-unused-parameter \
-  /imsvc "$XWIN/crt/include" /imsvc "$XWIN/sdk/include/ucrt" \
-  /imsvc "$XWIN/sdk/include/um" /imsvc "$XWIN/sdk/include/shared" \
-  delogo/delogo.cpp delogo/kernel.cpp /LD "/Fo$OBJ/" "/Febin/$ARCH/delogo.dll" \
+CL=(clang --driver-mode=cl --target=$TARGET
+  /nologo /std:c++17 /O2 /MT /EHsc /W4 /DNDEBUG "${FLAGS[@]}"
+  -Wno-invalid-source-encoding -Wno-unknown-pragmas -Wno-unused-parameter
+  /imsvc "$XWIN/crt/include" /imsvc "$XWIN/sdk/include/ucrt"
+  /imsvc "$XWIN/sdk/include/um" /imsvc "$XWIN/sdk/include/shared")
+# One kernel for each instruction set, see kernel_simd.inl.
+for v in sse41:sse4.1 avx:avx avx2:avx2; do
+  "${CL[@]}" "/clang:-m${v#*:}" /clang:-ffp-contract=off /c "delogo/kernel_${v%:*}.cpp" "/Fo$OBJ/kernel_${v%:*}.obj"
+done
+"${CL[@]}" -fuse-ld=lld delogo/delogo.cpp delogo/kernel.cpp "$OBJ"/kernel_{sse41,avx,avx2}.obj /LD "/Fo$OBJ/" "/Febin/$ARCH/delogo.dll" \
   /link "/libpath:$XWIN/crt/lib/$LIB" "/libpath:$XWIN/sdk/lib/ucrt/$LIB" \
   "/libpath:$XWIN/sdk/lib/um/$LIB" kernel32.lib /noimplib
